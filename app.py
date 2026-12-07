@@ -68,18 +68,33 @@ def send_email_otp(receiver_email, otp_code):
         return False, f"ইমেইল পাঠানো যায়নি: {str(e)}"
 
 # --- ডেটাবেস ম্যানেজমেন্ট ---
-import gspread
-from google.oauth2.service_account import Credentials
-
-# --- Google Sheets স্থায়ী ডেটাবেস কানেকশন ---
-@st.cache_resource
+try:
+    import gspread
+    from google.oauth2.service_account import Credentials
+    GSHEET_AVAILABLE = True
+except ImportError:
+    GSHEET_AVAILABLE = False
 def get_gsheet():
+    if not GSHEET_AVAILABLE:
+        return None
+    try:
+        if "gcp_service_account" not in st.secrets or "SHEET_URL" not in st.secrets:
+            return None
+        scopes = ["https://googleapis.com", "https://googleapis.com"]
+        creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
+        client = gspread.authorize(creds)
+        return client.open_by_url(st.secrets["SHEET_URL"]).sheet1
+    except Exception as e:
+        if "No secrets found" not in str(e):
+            st.sidebar.error(f"⚠️ Google Sheet কানেকশন এরর: {e}")
+        return None
     try:
         scopes = ["https://googleapis.com", "https://googleapis.com"]
         creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
         client = gspread.authorize(creds)
         return client.open_by_url(st.secrets["SHEET_URL"]).sheet1
-    except Exception:
+    except Exception as e:
+        st.sidebar.error(f"⚠️ Google Sheet কানেকশন এরর: {e}")
         return None
 
 def load_users():
@@ -101,9 +116,8 @@ def load_users():
                         "amount": int(r.get("amount", 0) or 0)
                     }
             return db
-        except Exception:
-            pass
-    # ফলব্যাক লোকাল ফাইল (যদি Secrets সেট না থাকে)
+        except Exception as e:
+            st.sidebar.error(f"⚠️ Sheet পড়তে সমস্যা: {e}")
     if os.path.exists("users_db.json"):
         try:
             with open("users_db.json", "r") as f:
@@ -126,11 +140,10 @@ def save_users(data):
             sheet.clear()
             sheet.update(rows)
             return
-        except Exception:
-            pass
+        except Exception as e:
+            st.sidebar.error(f"⚠️ Sheet-এ সেভ করতে সমস্যা: {e}")
     with open("users_db.json", "w") as f:
         json.dump(data, f, indent=4)
-
 
 # সেশন স্টেট
 for key, val in [
