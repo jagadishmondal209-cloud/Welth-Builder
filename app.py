@@ -80,12 +80,8 @@ def get_gsheet():
     try:
         if "gcp_service_account" not in st.secrets or "SHEET_URL" not in st.secrets:
             return None
-        scopes = [
-            "https://googleapis.com",
-            "https://googleapis.com"
-        ]
-        creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
-        client = gspread.authorize(creds)
+        creds_dict = dict(st.secrets["gcp_service_account"])
+        client = gspread.service_account_from_dict(creds_dict)
         return client.open_by_url(st.secrets["SHEET_URL"]).sheet1
     except Exception as e:
         if "No secrets found" not in str(e):
