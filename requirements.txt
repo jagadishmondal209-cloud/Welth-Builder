@@ -7,3 +7,5 @@ requests
 textblob
 qrcode
 pillow
+gspread
+google-auth
