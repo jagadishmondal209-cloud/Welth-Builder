@@ -1,4 +1,4 @@
-﻿import streamlit as st
+import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
 import pandas as pd
@@ -68,20 +68,69 @@ def send_email_otp(receiver_email, otp_code):
         return False, f"ইমেইল পাঠানো যায়নি: {str(e)}"
 
 # --- ডেটাবেস ম্যানেজমেন্ট ---
-DB_FILE = "users_db.json"
+import gspread
+from google.oauth2.service_account import Credentials
+
+# --- Google Sheets স্থায়ী ডেটাবেস কানেকশন ---
+@st.cache_resource
+def get_gsheet():
+    try:
+        scopes = ["https://googleapis.com", "https://googleapis.com"]
+        creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
+        client = gspread.authorize(creds)
+        return client.open_by_url(st.secrets["SHEET_URL"]).sheet1
+    except Exception:
+        return None
 
 def load_users():
-    if os.path.exists(DB_FILE):
+    sheet = get_gsheet()
+    if sheet:
         try:
-            with open(DB_FILE, "r") as f:
+            records = sheet.get_all_records()
+            db = {}
+            for r in records:
+                em = str(r.get("email", "")).strip().lower()
+                if em:
+                    db[em] = {
+                        "plan": r.get("plan", "1M Paid"),
+                        "trial_used": str(r.get("trial_used", "True")).lower() == "true",
+                        "status": r.get("status", "Approved"),
+                        "login_time": str(r.get("login_time", "")),
+                        "expiry": str(r.get("expiry", "")),
+                        "utr": str(r.get("utr", "")),
+                        "amount": int(r.get("amount", 0) or 0)
+                    }
+            return db
+        except Exception:
+            pass
+    # ফলব্যাক লোকাল ফাইল (যদি Secrets সেট না থাকে)
+    if os.path.exists("users_db.json"):
+        try:
+            with open("users_db.json", "r") as f:
                 return json.load(f)
         except Exception:
             return {}
     return {}
 
 def save_users(data):
-    with open(DB_FILE, "w") as f:
+    sheet = get_gsheet()
+    if sheet:
+        try:
+            rows = [["email", "plan", "trial_used", "status", "login_time", "expiry", "utr", "amount"]]
+            for em, u in data.items():
+                rows.append([
+                    em, u.get("plan", ""), str(u.get("trial_used", True)),
+                    u.get("status", "Approved"), u.get("login_time", ""),
+                    u.get("expiry", ""), str(u.get("utr", "")), u.get("amount", 0)
+                ])
+            sheet.clear()
+            sheet.update(rows)
+            return
+        except Exception:
+            pass
+    with open("users_db.json", "w") as f:
         json.dump(data, f, indent=4)
+
 
 # সেশন স্টেট
 for key, val in [
