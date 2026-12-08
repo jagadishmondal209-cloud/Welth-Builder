@@ -584,29 +584,22 @@ with st.expander("📊 সেক্টরভিত্তিক টেকনি�
         })
     st.dataframe(pd.DataFrame(sector_table_data), use_container_width=True, hide_index=True)
 
-def run_fast_nifty500_screener(selected_mode, limit):
+@st.cache_data(ttl=300, show_spinner=False)
+def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, oi_val, hide_fakes):
     target_list = nifty500_stocks[:limit]
     scored_results = []
-    progress_bar = st.progress(0)
-    status_text = st.empty()
 
-    macro_score = 45
-    if macro['Nifty 50']['change'] > 0:
-        macro_score += 5
-    if macro['US S&P 500']['change'] > 0:
-        macro_score += 5
-    if macro['Crude Oil']['change'] < 0:
-        macro_score += 4
-    if macro['USD vs INR']['change'] < 0:
-        macro_score += 4
-    if (fii_net + dii_net) > 0:
-        macro_score += 6
-    if global_sent > 0:
-        macro_score += 3
-    if india_sent > 0:
-        macro_score += 4
-    if nifty_pcr >= 1.0 or "Bullish" in nifty_oi_trend:
-        macro_score += 5
+    macro_score = (
+        45
+        + (5 if macro['Nifty 50']['change'] > 0 else 0)
+        + (5 if macro['US S&P 500']['change'] > 0 else 0)
+        + (4 if macro['Crude Oil']['change'] < 0 else 0)
+        + (4 if macro['USD vs INR']['change'] < 0 else 0)
+        + (6 if (fii_val + dii_val) > 0 else 0)
+        + (3 if global_sent > 0 else 0)
+        + (4 if india_sent > 0 else 0)
+        + (5 if pcr_val >= 1.0 or "Bullish" in oi_val else 0)
+    )
 
     def get_sec_bullish(ind_str):
         ind = ind_str.lower()
@@ -636,7 +629,6 @@ def run_fast_nifty500_screener(selected_mode, limit):
         batch = target_list[b_idx * batch_size : (b_idx + 1) * batch_size]
         symbols = [t[0] for t in batch]
         industry_map = dict(batch)
-        status_text.text(f"ডিপ চার্ট ও ম্যাক্রো বিশ্লেষণ চলছে: ব্যাচ {b_idx + 1}/{total_batches}...")
 
         try:
             period_val = "5d" if selected_mode in ["1H_UP", "1H_DOWN"] else "6mo"
@@ -706,7 +698,7 @@ def run_fast_nifty500_screener(selected_mode, limit):
                     upper_wick_ratio = (upper_wick / candle_range) if candle_range > 0 else 0
 
                     is_fake = (recent_change > 0.8 and vol_ratio < 0.75) or (upper_wick_ratio > 0.65 and recent_change > 0) or (rsi > 78 and vol_ratio < 0.9)
-                    if hide_fake_pumps and is_fake and selected_mode != "1H_DOWN":
+                    if hide_fakes and is_fake and selected_mode != "1H_DOWN":
                         continue
 
                     sec_bullish = get_sec_bullish(industry)
@@ -767,10 +759,6 @@ def run_fast_nifty500_screener(selected_mode, limit):
         except Exception:
             pass
 
-        progress_bar.progress((b_idx + 1) / total_batches)
-
-    status_text.empty()
-    progress_bar.empty()
     scored_results.sort(key=lambda x: x["_sort"], reverse=True)
     for item in scored_results:
         item.pop("_sort", None)
@@ -779,9 +767,11 @@ def run_fast_nifty500_screener(selected_mode, limit):
 if mode and has_active_access:
     with result_box:
         st.subheader(f"📊 ট্রেড প্ল্যান রেজাল্ট ({mode})")
-        matched = run_fast_nifty500_screener(mode, scan_limit)
+        with st.spinner("⚡ স্মার্ট ক্যাশ ও ডিপ মার্কেট অ্যানালাইসিস চলছে..."):
+            matched = run_fast_nifty500_screener(mode, scan_limit, fii_net, dii_net, nifty_pcr, nifty_oi_trend, hide_fake_pumps)
         if matched:
-            st.success(f"ডিপ বিশ্লেষণ সম্পন্ন! সেরা {len(matched[:top_n])}টি স্টকের ট্রেড প্ল্যান:")
+            st.success(f"বিশ্লেষণ সম্পন্ন! সেরা {len(matched[:top_n])}টি স্টকের ট্রেড প্ল্যান:")
             st.dataframe(pd.DataFrame(matched[:top_n]), use_container_width=True)
         else:
             st.error("ডেটা লোড করা যায়নি। ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।")
+
