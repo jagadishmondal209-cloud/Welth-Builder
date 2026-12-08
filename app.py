@@ -584,10 +584,24 @@ with st.expander("📊 সেক্টরভিত্তিক টেকনি�
         })
     st.dataframe(pd.DataFrame(sector_table_data), use_container_width=True, hide_index=True)
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_bulk_stock_data(selected_mode, limit):
+    target_list = nifty500_stocks[:limit]
+    symbols = [t[0] for t in target_list]
+    period_val = "5d" if selected_mode in ["1H_UP", "1H_DOWN"] else "6mo"
+    interval_val = "15m" if selected_mode in ["1H_UP", "1H_DOWN"] else "1d"
+    # threads=True দিলে সব স্টক একসাথে সুপার-ফাস্ট ডাউনলোড হয়
+    return yf.download(symbols, period=period_val, interval=interval_val, group_by="ticker", progress=False, threads=True)
+
 def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, oi_val, hide_fakes):
     target_list = nifty500_stocks[:limit]
+    symbols = [t[0] for t in target_list]
+    industry_map = dict(target_list)
     scored_results = []
+
+    bulk_data = fetch_bulk_stock_data(selected_mode, limit)
+    if bulk_data is None or bulk_data.empty:
+        return []
 
     macro_score = (
         45
@@ -622,142 +636,127 @@ def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, 
             return macro[key]['above_sma20'] and macro[key]['rsi'] > 48
         return True
 
-    batch_size = 10
-    total_batches = (len(target_list) + batch_size - 1) // batch_size
-
-    for b_idx in range(total_batches):
-        batch = target_list[b_idx * batch_size : (b_idx + 1) * batch_size]
-        symbols = [t[0] for t in batch]
-        industry_map = dict(batch)
-
+    for sym in symbols:
         try:
-            period_val = "5d" if selected_mode in ["1H_UP", "1H_DOWN"] else "6mo"
-            interval_val = "15m" if selected_mode in ["1H_UP", "1H_DOWN"] else "1d"
-            bulk_data = yf.download(symbols, period=period_val, interval=interval_val, group_by="ticker", progress=False, threads=False)
-
-            for sym in symbols:
-                try:
-                    if isinstance(bulk_data.columns, pd.MultiIndex):
-                        if sym not in bulk_data.columns.get_level_values(0):
-                            continue
-                        df = bulk_data[sym].dropna()
-                    else:
-                        df = bulk_data.dropna()
-
-                    if df.empty or len(df) < 15:
-                        continue
-
-                    clean_name = sym.replace(".NS", "")
-                    industry = industry_map.get(sym, "Other")
-                    close = df['Close']
-                    high = df['High']
-                    low = df['Low']
-                    open_p = df['Open']
-                    volume = df['Volume']
-
-                    curr_price = float(close.iloc[-1])
-                    prev_price = float(close.iloc[-2])
-                    curr_open = float(open_p.iloc[-1])
-                    curr_high = float(high.iloc[-1])
-                    curr_low = float(low.iloc[-1])
-                    recent_change = ((curr_price - prev_price) / prev_price) * 100
-
-                    ema20 = float(close.ewm(span=20, adjust=False).mean().iloc[-1])
-                    sma50 = float(close.rolling(50).mean().iloc[-1]) if len(close) >= 50 else ema20
-
-                    delta = close.diff()
-                    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-                    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-                    rs = gain / loss
-                    rsi = float(100 - (100 / (1 + rs.iloc[-1]))) if not pd.isna(rs.iloc[-1]) else 50.0
-
-                    macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
-                    macd_bullish = float(macd.iloc[-1]) > float(macd.ewm(span=9, adjust=False).mean().iloc[-1])
-
-                    tr = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
-                    atr_val = float(tr.rolling(14).mean().iloc[-1])
-                    atr = atr_val if (not pd.isna(atr_val) and atr_val > 0) else (curr_price * 0.015)
-
-                    swing_high_10 = float(high.iloc[-11:-1].max())
-                    swing_low_10 = float(low.iloc[-11:-1].min())
-
-                    if curr_price > swing_high_10:
-                        chart_pattern = "Resistance Breakout 🚀"
-                    elif curr_price < swing_low_10:
-                        chart_pattern = "Support Breakdown 📉"
-                    elif curr_price > ema20 and ema20 > sma50:
-                        chart_pattern = "Higher High Uptrend 📈"
-                    else:
-                        chart_pattern = "Consolidation / Base ⚖️"
-
-                    avg_vol = float(volume.iloc[-15:-1].mean())
-                    vol_ratio = float(volume.iloc[-1]) / avg_vol if avg_vol > 0 else 1.0
-
-                    candle_range = curr_high - curr_low
-                    upper_wick = curr_high - max(curr_price, curr_open)
-                    upper_wick_ratio = (upper_wick / candle_range) if candle_range > 0 else 0
-
-                    is_fake = (recent_change > 0.8 and vol_ratio < 0.75) or (upper_wick_ratio > 0.65 and recent_change > 0) or (rsi > 78 and vol_ratio < 0.9)
-                    if hide_fakes and is_fake and selected_mode != "1H_DOWN":
-                        continue
-
-                    sec_bullish = get_sec_bullish(industry)
-
-                    score = macro_score
-                    if selected_mode == "1H_DOWN":
-                        if recent_change < 0:
-                            score += 14
-                        if rsi < 48:
-                            score += 12
-                        if not macd_bullish:
-                            score += 10
-                        if vol_ratio > 1.1:
-                            score += 10
-                        sl = round(curr_price + atr, 2)
-                        tgt = round(min(curr_price * 0.988, curr_price - 1.8 * atr), 2)
-                    else:
-                        if curr_price > ema20:
-                            score += 9
-                        if macd_bullish:
-                            score += 9
-                        if vol_ratio > 1.1:
-                            score += 11
-                        if sec_bullish:
-                            score += 8
-                        if recent_change > 0:
-                            score += 8
-                        if not is_fake:
-                            score += 6
-
-                        if selected_mode == "1H_UP":
-                            sl = round(curr_price - atr, 2)
-                            tgt = round(max(curr_price * 1.012, curr_price + 1.8 * atr), 2)
-                        elif selected_mode == "7D_UP":
-                            sl = round(max(swing_low_10, curr_price - 1.5 * atr), 2)
-                            tgt = round(max(curr_price * 1.055, curr_price + 2.5 * atr), 2)
-                        else:
-                            sl = round(max(sma50 * 0.97, curr_price - 2.2 * atr), 2)
-                            tgt = round(max(curr_price * 1.20, curr_price + 4.0 * atr), 2)
-
-                    prob_pct = min(max(int(score), 45), 94)
-
-                    scored_results.append({
-                        "_sort": prob_pct + (vol_ratio * 2),
-                        "স্টক (NSE)": clean_name,
-                        "সেক্টর": industry[:15],
-                        "Entry (₹)": round(curr_price, 2),
-                        "Stop Loss (₹)": sl,
-                        "Target (₹)": tgt,
-                        "Profit Prob.": f"{prob_pct}%",
-                        "চার্ট প্যাটার্ন": chart_pattern,
-                        "ভুয়া মুভ চেক": "⚠️ Fake Pump" if is_fake else "Genuine ✅",
-                        "FII/DII ও অপশন OI": "Long Buildup 🟢" if recent_change > 0 and vol_ratio > 1.1 else ("Short Buildup 🔴" if recent_change < 0 and vol_ratio > 1.1 else "Neutral/Cover 🟡"),
-                        "RSI & পরিবর্তন": f"RSI:{round(rsi,1)} ({round(recent_change,2)}%)"
-                    })
-                except Exception:
+            if isinstance(bulk_data.columns, pd.MultiIndex):
+                if sym not in bulk_data.columns.get_level_values(0):
                     continue
+                df = bulk_data[sym].dropna()
+            else:
+                df = bulk_data.dropna()
+
+            if df.empty or len(df) < 15:
+                continue
+
+            clean_name = sym.replace(".NS", "")
+            industry = industry_map.get(sym, "Other")
+            close = df['Close']
+            high = df['High']
+            low = df['Low']
+            open_p = df['Open']
+            volume = df['Volume']
+
+            curr_price = float(close.iloc[-1])
+            prev_price = float(close.iloc[-2])
+            curr_open = float(open_p.iloc[-1])
+            curr_high = float(high.iloc[-1])
+            curr_low = float(low.iloc[-1])
+            recent_change = ((curr_price - prev_price) / prev_price) * 100
+
+            ema20 = float(close.ewm(span=20, adjust=False).mean().iloc[-1])
+            sma50 = float(close.rolling(50).mean().iloc[-1]) if len(close) >= 50 else ema20
+
+            delta = close.diff()
+            gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
+            loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+            rs = gain / loss
+            rsi = float(100 - (100 / (1 + rs.iloc[-1]))) if not pd.isna(rs.iloc[-1]) else 50.0
+
+            macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+            macd_bullish = float(macd.iloc[-1]) > float(macd.ewm(span=9, adjust=False).mean().iloc[-1])
+
+            tr = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
+            atr_val = float(tr.rolling(14).mean().iloc[-1])
+            atr = atr_val if (not pd.isna(atr_val) and atr_val > 0) else (curr_price * 0.015)
+
+            swing_high_10 = float(high.iloc[-11:-1].max())
+            swing_low_10 = float(low.iloc[-11:-1].min())
+
+            if curr_price > swing_high_10:
+                chart_pattern = "Resistance Breakout 🚀"
+            elif curr_price < swing_low_10:
+                chart_pattern = "Support Breakdown 📉"
+            elif curr_price > ema20 and ema20 > sma50:
+                chart_pattern = "Higher High Uptrend 📈"
+            else:
+                chart_pattern = "Consolidation / Base ⚖️"
+
+            avg_vol = float(volume.iloc[-15:-1].mean())
+            vol_ratio = float(volume.iloc[-1]) / avg_vol if avg_vol > 0 else 1.0
+
+            candle_range = curr_high - curr_low
+            upper_wick = curr_high - max(curr_price, curr_open)
+            upper_wick_ratio = (upper_wick / candle_range) if candle_range > 0 else 0
+
+            is_fake = (recent_change > 0.8 and vol_ratio < 0.75) or (upper_wick_ratio > 0.65 and recent_change > 0) or (rsi > 78 and vol_ratio < 0.9)
+            if hide_fakes and is_fake and selected_mode != "1H_DOWN":
+                continue
+
+            sec_bullish = get_sec_bullish(industry)
+
+            score = macro_score
+            if selected_mode == "1H_DOWN":
+                if recent_change < 0:
+                    score += 14
+                if rsi < 48:
+                    score += 12
+                if not macd_bullish:
+                    score += 10
+                if vol_ratio > 1.1:
+                    score += 10
+                sl = round(curr_price + atr, 2)
+                tgt = round(min(curr_price * 0.988, curr_price - 1.8 * atr), 2)
+            else:
+                if curr_price > ema20:
+                    score += 9
+                if macd_bullish:
+                    score += 9
+                if vol_ratio > 1.1:
+                    score += 11
+                if sec_bullish:
+                    score += 8
+                if recent_change > 0:
+                    score += 8
+                if not is_fake:
+                    score += 6
+
+                if selected_mode == "1H_UP":
+                    sl = round(curr_price - atr, 2)
+                    tgt = round(max(curr_price * 1.012, curr_price + 1.8 * atr), 2)
+                elif selected_mode == "7D_UP":
+                    sl = round(max(swing_low_10, curr_price - 1.5 * atr), 2)
+                    tgt = round(max(curr_price * 1.055, curr_price + 2.5 * atr), 2)
+                else:
+                    sl = round(max(sma50 * 0.97, curr_price - 2.2 * atr), 2)
+                    tgt = round(max(curr_price * 1.20, curr_price + 4.0 * atr), 2)
+
+            prob_pct = min(max(int(score), 45), 94)
+
+            scored_results.append({
+                "_sort": prob_pct + (vol_ratio * 2),
+                "স্টক (NSE)": clean_name,
+                "সেক্টর": industry[:15],
+                "Entry (₹)": round(curr_price, 2),
+                "Stop Loss (₹)": sl,
+                "Target (₹)": tgt,
+                "Profit Prob.": f"{prob_pct}%",
+                "চার্ট প্যাটার্ন": chart_pattern,
+                "ভুয়া মুভ চেক": "⚠️ Fake Pump" if is_fake else "Genuine ✅",
+                "FII/DII ও অপশন OI": "Long Buildup 🟢" if recent_change > 0 and vol_ratio > 1.1 else ("Short Buildup 🔴" if recent_change < 0 and vol_ratio > 1.1 else "Neutral/Cover 🟡"),
+                "RSI & পরিবর্তন": f"RSI:{round(rsi,1)} ({round(recent_change,2)}%)"
+            })
         except Exception:
-            pass
+            continue
 
     scored_results.sort(key=lambda x: x["_sort"], reverse=True)
     for item in scored_results:
@@ -767,7 +766,7 @@ def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, 
 if mode and has_active_access:
     with result_box:
         st.subheader(f"📊 ট্রেড প্ল্যান রেজাল্ট ({mode})")
-        with st.spinner("⚡ স্মার্ট ক্যাশ ও ডিপ মার্কেট অ্যানালাইসিস চলছে..."):
+        with st.spinner("⚡ সুপার-ফাস্ট মার্কেট স্ক্যান চলছে..."):
             matched = run_fast_nifty500_screener(mode, scan_limit, fii_net, dii_net, nifty_pcr, nifty_oi_trend, hide_fake_pumps)
         if matched:
             st.success(f"বিশ্লেষণ সম্পন্ন! সেরা {len(matched[:top_n])}টি স্টকের ট্রেড প্ল্যান:")
