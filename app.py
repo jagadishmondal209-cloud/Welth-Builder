@@ -478,7 +478,7 @@ def get_nifty500_list():
         pass
     return fallback_stocks
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=60)
 def get_macro_and_sectors_v2():
     tickers = {
         "Nifty 50": "^NSEI", "India VIX": "^INDIAVIX", "US S&P 500": "^GSPC",
@@ -554,12 +554,33 @@ nifty500_stocks = get_nifty500_list()
 global_sent = get_news_score("Global stock market geopolitics economy")
 india_sent = get_news_score("Indian stock market NSE FII DII economy")
 
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("NIFTY 50", f"{macro['Nifty 50']['price']}", f"{macro['Nifty 50']['change']}%")
-c2.metric("India VIX", f"{macro['India VIX']['price']}", f"{macro['India VIX']['change']}%", delta_color="inverse")
-c3.metric("US S&P 500", f"{macro['US S&P 500']['price']}", f"{macro['US S&P 500']['change']}%")
-c4.metric("Crude Oil ($)", f"${macro['Crude Oil']['price']}", f"{macro['Crude Oil']['change']}%")
-c5.metric("USD / INR (₹)", f"₹{macro['USD vs INR']['price']}", f"{macro['USD vs INR']['change']}%")
+@st.fragment(run_every="60s")
+def live_market_ticker_and_cards():
+    live_m = get_macro_and_sectors_v2()
+    n_clr = "#16A34A" if live_m['Nifty 50']['change'] >= 0 else "#DC2626"
+    c_clr = "#16A34A" if live_m['Crude Oil']['change'] >= 0 else "#DC2626"
+    u_clr = "#16A34A" if live_m['USD vs INR']['change'] >= 0 else "#DC2626"
+    s_clr = "#16A34A" if live_m['US S&P 500']['change'] >= 0 else "#DC2626"
+
+    components.html(f"""
+    <div style="background:#0F2942; color:#FFFFFF; padding:6px 12px; border-radius:8px; font-family:sans-serif; font-size:13px; font-weight:bold; white-space:nowrap; overflow:hidden;">
+        🔴 LIVE (5s) &nbsp;|&nbsp;
+        🇮🇳 NIFTY 50: <span style="color:{n_clr};">{live_m['Nifty 50']['price']} ({live_m['Nifty 50']['change']}%)</span> &nbsp;&nbsp;|&nbsp;&nbsp;
+        🛢️ CRUDE OIL: <span style="color:{c_clr};">${live_m['Crude Oil']['price']} ({live_m['Crude Oil']['change']}%)</span> &nbsp;&nbsp;|&nbsp;&nbsp;
+        💵 USD/INR: <span style="color:{u_clr};">₹{live_m['USD vs INR']['price']} ({live_m['USD vs INR']['change']}%)</span> &nbsp;&nbsp;|&nbsp;&nbsp;
+        🇺🇸 S&P 500: <span style="color:{s_clr};">{live_m['US S&P 500']['price']} ({live_m['US S&P 500']['change']}%)</span>
+    </div>
+    """, height=38)
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("NIFTY 50 (Live)", f"{live_m['Nifty 50']['price']}", f"{live_m['Nifty 50']['change']}%")
+    c2.metric("India VIX", f"{live_m['India VIX']['price']}", f"{live_m['India VIX']['change']}%", delta_color="inverse")
+    c3.metric("US S&P 500", f"{live_m['US S&P 500']['price']}", f"{live_m['US S&P 500']['change']}%")
+    c4.metric("Crude Oil ($)", f"${live_m['Crude Oil']['price']}", f"{live_m['Crude Oil']['change']}%")
+    c5.metric("USD / INR (₹)", f"₹{live_m['USD vs INR']['price']}", f"{live_m['USD vs INR']['change']}%")
+
+live_market_ticker_and_cards()
+
 
 with st.expander("📊 সেক্টরভিত্তিক টেকনিক্যাল ও FII/DII ইনস্টিটিউশনাল ফ্লো অবস্থা দেখুন", expanded=True):
     sc1, sc2, sc3, sc4, sc5, sc6, sc7 = st.columns(7)
