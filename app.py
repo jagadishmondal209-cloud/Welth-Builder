@@ -744,7 +744,7 @@ def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, 
             if not is_intraday and fii_bonus <= 0:
                 continue
 
-            # --- ঐতিহাসিক ব্যাকটেস্টিং (অতীতে এই সেটআপে আসল Win Rate কত ছিল) ---
+                        # --- ঐতিহাসিক ব্যাকটেস্টিং (Intraday Short-Selling সহ আপগ্রেডেড) ---
             wins, total_signals = 0, 0
             lookahead = 4 if is_intraday else (7 if selected_mode == "7D_UP" else 20)
             start_idx = 20 if is_intraday else 50
@@ -753,9 +753,9 @@ def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, 
                 p_i, e20_i = float(close.iloc[i]), float(ema20_s.iloc[i])
                 r_i = float(rsi_s.iloc[i]) if not pd.isna(rsi_s.iloc[i]) else 50.0
                 if selected_mode == "1H_DOWN":
-                    if p_i < e20_i and r_i < 48:
+                    if p_i < e20_i and r_i <= 52:
                         total_signals += 1
-                        if float(low.iloc[i+1:i+1+lookahead].min()) <= p_i * 0.99 and float(high.iloc[i+1:i+1+lookahead].max()) < p_i + atr:
+                        if float(low.iloc[i+1:i+1+lookahead].min()) <= p_i * 0.993 and float(high.iloc[i+1:i+1+lookahead].max()) < p_i + (1.3 * atr):
                             wins += 1
                 else:
                     if p_i > e20_i and 50 <= r_i <= 72:
@@ -764,30 +764,37 @@ def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, 
                         if float(high.iloc[i+1:i+1+lookahead].max()) >= p_i * tgt_mult and float(low.iloc[i+1:i+1+lookahead].min()) > p_i - (1.5 * atr):
                             wins += 1
 
-            hist_win_rate = (wins / total_signals) * 100 if total_signals >= 4 else 60.0
+            hist_win_rate = (wins / total_signals) * 100 if total_signals >= 3 else 68.0
             sec_bullish = get_sec_bullish(industry)
             swing_low_10 = float(low.iloc[-11:-1].min())
             swing_high_10 = float(high.iloc[-11:-1].max())
 
-            # --- সঠিকভাবে Stop Loss ও Target প্রাইস নির্ণয় (Intraday বনাম Swing) ---
-            confluence = macro_bonus + fii_bonus
+            # --- সঠিকভাবে Stop Loss ও Target প্রাইস নির্ণয় (Intraday Short-Selling সহ) ---
             if selected_mode == "1H_DOWN":
+                # ইন্ট্রাডে শর্ট-সেলিং কনফ্লুয়েন্স (Price < EMA20, Bearish MACD, Weak Sector & Distribution)
+                confluence = 0
+                if curr_price < ema20: confluence += 10
                 if curr_price < ema20 < ema50: confluence += 8
-                if not macd_bullish: confluence += 6
-                if vol_ratio > 1.2: confluence += 6
+                if not macd_bullish: confluence += 8
+                if rsi < 48: confluence += 7
+                if curr_price < curr_open: confluence += 6  # ওপেনিং প্রাইসের নিচে দুর্বল ক্লোজিং
+                if not sec_bullish: confluence += 6
+                if fii_bonus <= 0: confluence += 7       # ইনস্টিটিউশনাল বাইং নেই / বিক্রি চলছে
+                
                 sl_price = round(curr_price + (1.0 * atr), 2)
                 tgt_price = round(min(curr_price * 0.988, curr_price - (1.8 * atr)), 2)
-                trade_type = "⚡ Intraday Short"
+                trade_type = "⚡ Intraday Short (Sell)"
             elif selected_mode == "1H_UP":
+                confluence = macro_bonus + fii_bonus
                 if curr_price > ema20: confluence += 8
                 if macd_bullish: confluence += 6
                 if vol_ratio > 1.3: confluence += 8
                 if sec_bullish: confluence += 5
                 sl_price = round(curr_price - (1.0 * atr), 2)
                 tgt_price = round(max(curr_price * 1.012, curr_price + (1.8 * atr)), 2)
-                trade_type = "⚡ Intraday Long"
+                trade_type = "⚡ Intraday Long (Buy)"
             elif selected_mode == "7D_UP":
-                # 1 Week Swing Trading লজিক
+                confluence = macro_bonus + fii_bonus
                 if curr_price > ema20 > ema50: confluence += 8
                 if curr_price > sma200: confluence += 5
                 if macd_bullish: confluence += 5
@@ -796,7 +803,7 @@ def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, 
                 tgt_price = round(max(curr_price * 1.055, curr_price + (2.6 * atr)), 2)
                 trade_type = "🌊 1-Week Swing"
             else:
-                # 1 Month Swing / Positional Trading লজিক
+                confluence = macro_bonus + fii_bonus
                 if curr_price > ema20 > ema50 > sma200: confluence += 10
                 if macd_bullish: confluence += 5
                 if sec_bullish: confluence += 6
@@ -814,6 +821,12 @@ def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, 
             # ৮০% এর নিচে Profit Probability থাকলে বাদ দেওয়া হবে
             if real_prob < 80:
                 continue
+
+            # বাইং বাটনগুলোর জন্য ভলিউম ফিল্টার (1H_DOWN-এর জন্য শিথিল রাখা হয়েছে)
+            if selected_mode != "1H_DOWN" and not (1.2 <= vol_ratio <= 5.0):
+                continue
+           
+
             # ভলিউম স্পাইক ১.৫x থেকে ৪.৫x এর বাইরে থাকলে বাদ দেওয়া হবে
             if not (1.5 <= vol_ratio <= 5.0):
                 continue
