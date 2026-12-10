@@ -814,6 +814,9 @@ def run_fast_nifty500_screener(selected_mode, limit, fii_val, dii_val, pcr_val, 
             # ৮০% এর নিচে Profit Probability থাকলে বাদ দেওয়া হবে
             if real_prob < 80:
                 continue
+            # ভলিউম স্পাইক ১.৫x থেকে ৪.৫x এর বাইরে থাকলে বাদ দেওয়া হবে
+            if not (1.5 <= vol_ratio <= 5.0):
+                continue
 
             scored_results.append({
                 "_sort": real_prob + (vol_ratio * 2),
