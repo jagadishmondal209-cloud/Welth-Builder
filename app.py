@@ -439,10 +439,73 @@ scan_limit = st.sidebar.slider("কতগুলো স্টক স্ক্য�
 top_n = st.sidebar.slider("টেবিলে কয়টি সেরা স্টক দেখাবেন?", min_value=5, max_value=50, value=15, step=5)
 hide_fake_pumps = st.sidebar.checkbox("ভুয়া প্রাইস পাম্প (Fake Moves) বাদ দিন", value=True)
 
+@st.cache_data(ttl=1800)
+def get_live_fii_dii():
+    # ১. NSE India অফিসিয়াল FII/DII API
+    try:
+        session = requests.Session()
+        base_nse = "https://www." + "nseindia.com"
+        api_nse = base_nse + "/api/fiidiiTradeReact"
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": base_nse + "/"
+        }
+        session.get(base_nse, headers=headers, timeout=5)
+        resp = session.get(api_nse, headers=headers, timeout=6)
+        if resp.status_code == 200:
+            data = resp.json()
+            fii_val, dii_val = None, None
+            for item in data:
+                cat = str(item.get("category", "")).upper()
+                net_val = float(str(item.get("netValue", "0")).replace(",", ""))
+                if "FII" in cat or "FPI" in cat:
+                    fii_val = net_val
+                elif "DII" in cat:
+                    dii_val = net_val
+            if fii_val is not None and dii_val is not None:
+                return round(fii_val, 2), round(dii_val, 2), True
+    except Exception:
+        pass
+
+    # ২. বিকল্প হিসেবে Google News RSS ফিড থেকে সর্বশেষ FII/DII সংখ্যা সংগ্রহ
+    try:
+        import re
+        q = urllib.parse.quote("FII DII provisional data crore")
+        rss_url = "https://news.google." + "com/rss/search?q=" + q + "&hl=en-IN&gl=IN&ceid=IN:en"
+        resp = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+        feed = feedparser.parse(resp.content)
+        for entry in feed.entries[:8]:
+            title = entry.title
+            fii_match = re.search(r"FIIs?\s+(?:net\s+)?(bought|sold|buy|sell)\s+(?:shares\s+worth\s+|equities\s+worth\s+)?(?:Rs\.?\s*|₹\s*)?([\d,\.]+)", title, re.I)
+            dii_match = re.search(r"DIIs?\s+(?:net\s+)?(bought|sold|buy|sell)\s+(?:shares\s+worth\s+|equities\s+worth\s+)?(?:Rs\.?\s*|₹\s*)?([\d,\.]+)", title, re.I)
+            if fii_match and dii_match:
+                f_num = float(fii_match.group(2).replace(",", ""))
+                d_num = float(dii_match.group(2).replace(",", ""))
+                if "sold" in fii_match.group(1).lower() or "sell" in fii_match.group(1).lower():
+                    f_num = -f_num
+                if "sold" in dii_match.group(1).lower() or "sell" in dii_match.group(1).lower():
+                    d_num = -d_num
+                return round(f_num, 2), round(d_num, 2), True
+    except Exception:
+        pass
+
+    return -450.0, 950.0, False
+
+
+
+live_fii, live_dii, is_fii_live = get_live_fii_dii()
+
 st.sidebar.divider()
 st.sidebar.header("🏦 FII & DII ডেটা (আজকের)")
-fii_net = st.sidebar.number_input("FII Net Buy/Sell (₹ Cr)", value=-450.0, step=100.0)
-dii_net = st.sidebar.number_input("DII Net Buy/Sell (₹ Cr)", value=950.0, step=100.0)
+if is_fii_live:
+    st.sidebar.success(f"🟢 Live FII/DII অটো-লোড হয়েছে!")
+else:
+    st.sidebar.caption("ℹ️ লাইভ সার্ভার ব্যস্ত—ম্যানুয়াল বা সর্বশেষ মান ব্যবহৃত হচ্ছে")
+fii_net = st.sidebar.number_input("FII Net Buy/Sell (₹ Cr)", value=float(live_fii), step=100.0)
+dii_net = st.sidebar.number_input("DII Net Buy/Sell (₹ Cr)", value=float(live_dii), step=100.0)
+
 
 st.sidebar.divider()
 st.sidebar.header("📊 মার্কেট অপশন চেইন (Nifty Options)")
